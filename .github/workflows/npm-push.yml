@@ -1,4 +1,3 @@
-
 name: Publish to npm
 
 on:
@@ -37,6 +36,8 @@ jobs:
       - name: Build package
         run: pnpm run build
 
-      - name: Publish to npm
+      - name: Publish package
         run: npm publish --access public --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
