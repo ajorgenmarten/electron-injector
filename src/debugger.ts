@@ -1,17 +1,24 @@
 import debug from 'debug';
 
-const prodLogger = debug('app:prod');
-const devLogger = debug('app:dev');
+const NAMESPACE = 'electron-injector';
+const prodLogger = debug(`${NAMESPACE}:prod`);
+const devLogger = debug(`${NAMESPACE}:dev`);
 
-if (process.env.APP_LOGGER && process.env.APP_LOGGER.toLowerCase() === 'true')
-  debug.enable('app:*');
-else debug.enable('app:prod');
+const appLogger = process.env.APP_LOGGER?.toLowerCase();
+
+if (appLogger === 'true' || appLogger === '*') {
+  debug.enable(`${NAMESPACE}:*`);
+} else if (typeof appLogger === 'string' && appLogger.length > 0) {
+  debug.enable(appLogger);
+} else {
+  debug.enable(`${NAMESPACE}:prod`);
+}
 
 /**
- * Este logger funciona este o no este definido la variable de entorno APP_LOGGER
+ * Este logger funciona siempre (namespace de prod habilitado por defecto).
  */
 export const PROD_LOGGER = prodLogger;
 /**
- * Este logger solo funciona si esta definida la variable de entorno APP_LOGGER
+ * Este logger solo funciona si APP_LOGGER habilita el namespace de desarrollo.
  */
 export const DEV_LOGGER = devLogger;

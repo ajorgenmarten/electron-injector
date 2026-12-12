@@ -1,10 +1,11 @@
-import { first, lastValueFrom, Observable } from 'rxjs';
+import { firstValueFrom, isObservable } from 'rxjs';
 import { Container } from './container';
 import { DEV_LOGGER, PROD_LOGGER } from './debugger';
 import {
   ControllerIsNotValid,
   DataValidationError,
   ForbiddenAccessError,
+  InvalidHandlerPathError,
   IsNotExceptionFilter,
 } from './errors';
 import { CONTROLLER, FILTER, GUARD, HANDLER, PARAM } from './keys';
@@ -27,6 +28,7 @@ import { plainToInstance } from 'class-transformer';
 export class Application {
   private container = new Container();
   private filters: Map<Class, Class<ExceptionFilter>> = new Map();
+  private bootstrapped = false;
 
   static create(
     configOptions: ConfigOptions,
@@ -37,7 +39,9 @@ export class Application {
 
   useGlobalFilters(...filters: Class<ExceptionFilter>[]) {
     for (const filter of filters) {
-      const exceptionsClasses = Reflect.getMetadata(FILTER, filter);
+      const exceptionsClasses = Reflect.getMetadata(FILTER, filter) as
+        | Class[]
+        | undefined;
       if (!exceptionsClasses) throw new IsNotExceptionFilter(filter.name);
       exceptionsClasses.forEach((excls: Class) => {
         this.filters.set(excls, filter);
@@ -56,13 +60,21 @@ export class Application {
   private loadProviders() {
     for (const provider of this.configOptions.providers || []) {
       this.container.addProvider(provider);
-      DEV_LOGGER(
-        `[Electron Injector] Provider ${typeof provider == 'object' ? provider.provided.name : provider.name} loaded`,
-      );
+      const providerName =
+        typeof provider === 'object' ? provider.provided.name : provider.name;
+      DEV_LOGGER(`[Electron Injector] Provider ${providerName} loaded`);
     }
   }
 
   bootstrap() {
+    if (this.bootstrapped) {
+      DEV_LOGGER(
+        '[Electron Injector] Application already bootstrapped, skipping',
+      );
+      return;
+    }
+    this.bootstrapped = true;
+
     for (const controller of this.configOptions.controllers || []) {
       const controllerPrefix = this.getControllerPrefix(controller);
       const controllerDependencies = this.getControllerDependencies(
@@ -82,7 +94,7 @@ export class Application {
         const handlerMetadata = this.getHandlerMetadata(
           controllerInstance[controllerMethod],
         );
-        if (typeof handlerMetadata !== 'object') continue;
+        if (!handlerMetadata) continue;
 
         // 2. Obtener los guards del handler
         const handlerGuards = this.getGuards(
@@ -95,6 +107,9 @@ export class Application {
           .map((guard) => this.container.resolve(guard));
 
         const path = this.buildPath(controllerPrefix, handlerMetadata.path);
+        if (!path) {
+          throw new InvalidHandlerPathError(controller.name, controllerMethod);
+        }
 
         const handlerCallback = async (
           event: IpcMainEvent | IpcMainInvokeEvent,
@@ -113,14 +128,14 @@ export class Application {
               if (!response)
                 throw new ForbiddenAccessError(
                   path,
-                  guard.constructor.prototype.name,
+                  guard.constructor?.name ?? 'UnknownGuard',
                 );
             } catch (e) {
               return await this.useFilter(e, executionContext);
             }
           }
 
-          let params = [];
+          let params: any[] = [];
           try {
             params = await this.getParams(
               controllerInstance,
@@ -131,7 +146,7 @@ export class Application {
             return await this.useFilter(e, executionContext);
           }
 
-          let controllerResult = undefined;
+          let controllerResult: unknown = undefined;
 
           try {
             controllerResult = await this.controllerExecute(
@@ -149,11 +164,13 @@ export class Application {
         if (handlerMetadata.type === 'invoke') {
           ipcMain.handle(path, handlerCallback);
         } else {
-          ipcMain.on(path, handlerCallback as any);
+          ipcMain.on(path, (event, data) => {
+            void handlerCallback(event, data);
+          });
         }
 
         DEV_LOGGER(
-          `[Electron Injector] Route ${path} has initialized (${handlerMetadata.type === 'invoke' ? 'invoke' : 'send'})`,
+          `[Electron Injector] Route ${path} has initialized (${handlerMetadata.type})`,
         );
       }
     }
@@ -176,32 +193,35 @@ export class Application {
         if (param === 'event') return executionContext.event;
 
         if (param === 'payload') {
-          const validationClass = Reflect.getMetadata(
+          const paramTypes = Reflect.getMetadata(
             'design:paramtypes',
             target,
             propertyKey,
-          )[index];
+          ) as unknown[] | undefined;
+          const validationClass = paramTypes?.[index];
 
-          const metadata = getMetadataStorage().getTargetValidationMetadatas(
-            validationClass,
-            null!,
-            false,
-            false,
-          );
-
-          if (typeof validationClass == 'function' && metadata.length) {
-            const validatorObjectInstance = plainToInstance(
-              validationClass,
-              executionContext.payload,
-            );
-            const errors = await validate(
-              validatorObjectInstance,
-              this.validationOptions,
+          if (typeof validationClass === 'function') {
+            const metadata = getMetadataStorage().getTargetValidationMetadatas(
+              validationClass as new (...args: any[]) => object,
+              '',
+              false,
+              false,
             );
 
-            if (errors.length) throw new DataValidationError(errors[0]);
+            if (metadata.length) {
+              const validatorObjectInstance = plainToInstance(
+                validationClass as Class,
+                executionContext.payload,
+              );
+              const errors = await validate(
+                validatorObjectInstance as object,
+                this.validationOptions,
+              );
 
-            return validatorObjectInstance;
+              if (errors.length) throw new DataValidationError(errors);
+
+              return validatorObjectInstance;
+            }
           }
 
           return executionContext.payload;
@@ -230,67 +250,79 @@ export class Application {
     executionContext: ExecutionContext,
   ) {
     const guardResult = guard.canActivate(executionContext);
-    if (guardResult instanceof Observable) {
-      const result = await lastValueFrom(guardResult.pipe(first()));
-      if (!result) return false;
-    } else if (guardResult instanceof Promise) {
-      const result = await guardResult;
-      if (!result) return false;
-    } else {
-      if (!guardResult) return false;
-    }
-
-    return true;
+    const result = await this.resolveAsyncValue(guardResult);
+    return Boolean(result);
   }
 
   private async controllerExecute(context: any, target: any, params: any[]) {
     const boundedTarget = target.bind(context);
-    let controllerResult = boundedTarget(...params);
+    let controllerResult: unknown = boundedTarget(...params);
 
     while (
-      controllerResult instanceof Observable ||
-      controllerResult instanceof Promise
+      controllerResult instanceof Promise ||
+      isObservable(controllerResult)
     ) {
-      if (controllerResult instanceof Observable) {
-        controllerResult = await lastValueFrom(controllerResult);
-      } else if (controllerResult instanceof Promise) {
-        controllerResult = await controllerResult;
-      }
+      controllerResult = await this.resolveAsyncValue(controllerResult);
     }
 
     return controllerResult;
   }
 
+  private async resolveAsyncValue<T>(
+    value: T | Promise<T> | import('rxjs').Observable<T>,
+  ): Promise<T> {
+    if (isObservable(value)) {
+      return await firstValueFrom(value);
+    }
+    if (value instanceof Promise) {
+      return await value;
+    }
+    return value;
+  }
+
+  private serializeError(error: unknown) {
+    if (error instanceof Error) {
+      const serializable: Record<string, unknown> = {
+        name: error.name,
+        message: error.message,
+      };
+      for (const key of Object.keys(error)) {
+        serializable[key] = (error as unknown as Record<string, unknown>)[key];
+      }
+      if (error instanceof DataValidationError) {
+        serializable.errors = error.Errors.map((e) => ({
+          property: e.property,
+          constraints: e.constraints,
+          value: e.value,
+        }));
+      }
+      return serializable;
+    }
+    return { message: String(error) };
+  }
+
   private async useFilter(error: unknown, executionContext: ExecutionContext) {
     PROD_LOGGER(error);
 
-    for (const [cls, fltr] of this.filters) {
-      if (!(error instanceof cls)) continue;
+    for (const [exceptionClass, filterClass] of this.filters) {
+      if (!(error instanceof exceptionClass)) continue;
 
-      const filterInstance = this.container.resolve(fltr);
-
+      const filterInstance = this.container.resolve(filterClass);
       const response = (filterInstance as ExceptionFilter).catch(
         error,
         executionContext,
       );
-
-      if (response instanceof Promise) {
-        return await response;
-      }
-
-      if (response instanceof Observable) {
-        return await lastValueFrom(response);
-      }
-
-      return response;
+      return await this.resolveAsyncValue(response);
     }
 
-    return { success: false, error: error };
+    return { success: false, error: this.serializeError(error) };
   }
 
   private getHandlerMetadata(target: any): HandlerMetadata | undefined {
-    const handlerMetadata = Reflect.getMetadata(HANDLER, target);
-    return handlerMetadata ?? {};
+    const handlerMetadata = Reflect.getMetadata(HANDLER, target) as
+      | HandlerMetadata
+      | undefined;
+    return handlerMetadata;
   }
 
   private getGuards(target: any): any[] {

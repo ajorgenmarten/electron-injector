@@ -3,6 +3,7 @@ import { ValidationError } from 'class-validator';
 export class ElectronInjectorError extends Error {
   constructor(message: string) {
     super(message);
+    this.name = new.target.name;
   }
 }
 
@@ -42,20 +43,40 @@ export class ControllerIsNotValid extends ElectronInjectorError {
   }
 }
 
-export class DataValidationError {
-  private messages;
+export class DataValidationError extends ElectronInjectorError {
+  private readonly messages: Record<string, string> | undefined;
+  private readonly errors: ValidationError[];
 
-  constructor(validationError: ValidationError) {
-    this.messages = validationError.constraints;
+  constructor(validationErrors: ValidationError[]) {
+    const first = validationErrors[0];
+    const constraints = first?.constraints;
+    const detail = constraints
+      ? Object.values(constraints).join(', ')
+      : 'Invalid data';
+    super(`Validation failed: ${detail}`);
+    this.messages = constraints;
+    this.errors = validationErrors;
   }
 
   get Messages() {
     return this.messages;
   }
+
+  get Errors() {
+    return this.errors;
+  }
 }
 
 export class ForbiddenAccessError extends ElectronInjectorError {
   constructor(path: string, guardName: string) {
-    super(`Can not access to "${path}" path, by the gaurd "${guardName}"`);
+    super(`Cannot access "${path}" path, blocked by the guard "${guardName}"`);
+  }
+}
+
+export class InvalidHandlerPathError extends ElectronInjectorError {
+  constructor(controllerName: string, methodName: string) {
+    super(
+      `Handler "${controllerName}.${methodName}" resolved to an empty IPC channel. Provide a non-empty @Controller() prefix and/or handler path.`,
+    );
   }
 }

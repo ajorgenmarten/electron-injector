@@ -75,6 +75,7 @@ Asegúrate de habilitar estos flags en tu tsconfig.json:
 // main.ts
 import 'reflect-metadata';
 import { app, BrowserWindow } from 'electron';
+import { join } from 'node:path';
 import { Application } from 'electron-injector';
 import { UserController } from './controllers/user.controller';
 import { AuthGuard } from './guards/auth.guard';
@@ -85,34 +86,30 @@ function createWindow() {
   const mainWindow = new BrowserWindow({
     width: 900,
     height: 670,
-    autoHideMenuBar: true,
-        ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,
-      partition: 'persist:your-app'
-    }
-  })
-  
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    },
+  });
+
+  if (process.env.ELECTRON_RENDERER_URL) {
+    mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    mainWindow.loadFile(join(__dirname, '../renderer/index.html'));
   }
 }
 
-app.whenReady().then(() {
+app.whenReady().then(() => {
   const application = Application.create({
     providers: [UserService, AuthGuard],
-    controllers: [UserController]
-  })
+    controllers: [UserController],
+  });
 
-  application.useGlobalFilters(DtoFilter)
+  application.useGlobalFilters(DtoFilter);
+  application.bootstrap();
 
-  application.bootstrap()
-
-  createWindow()
-})
+  createWindow();
+});
 ```
 
 ## 2. Creando un servicio
@@ -246,11 +243,12 @@ async getData() {
 
 ` @OnSend(path?: string) `
 
-Crea un handler para `ipcMain.on`. Escucha eventos del renderer.
+Crea un handler para `ipcMain.on`. Escucha eventos del renderer (flujo unidireccional; no devuelve una respuesta al renderer).
 ```ts
 @OnSend('message') // Escucha 'controller-prefix:message'
 onMessage(@Payload() data: any) {
   console.log('Received:', data);
+  // Para responder al renderer, usa @OnInvoke o emite un evento desde aquí.
 }
 ```
 
