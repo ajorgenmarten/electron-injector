@@ -1,6 +1,6 @@
 {
   "name": "electron-injector",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Biblioteca para el desarrollo de aplicaciones con electron que proporciona una arquitectura robusta con inyección e inversion de dependencias.",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -58,7 +58,7 @@
     "@types/debug": "^4.1.12",
     "@types/node": "^24.10.1",
     "class-transformer": "^0.5.1",
-    "class-validator": "^0.14.3",
+    "class-validator": "^0.15.1",
     "electron": "^39.2.4",
     "eslint": "^9.39.1",
     "eslint-config-prettier": "^10.1.8",
@@ -71,10 +71,10 @@
     "typescript-eslint": "^8.48.0"
   },
   "peerDependencies": {
-    "class-transformer": "^0.5.1",
-    "class-validator": "^0.14.3",
-    "electron": "^39.2.4",
-    "rxjs": "^7.8.2"
+    "class-transformer": ">=0.5.1 <0.7.0",
+    "class-validator": ">=0.14.0 <0.16.0",
+    "electron": ">=29.0.0",
+    "rxjs": "^7.8.0"
   },
   "files": [
     "dist/",
